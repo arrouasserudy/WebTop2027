@@ -7,7 +7,8 @@ import { interpret, isSiteUrl, isSmartSchoolUrl, WebtopBridge, WebtopError, type
 import { israelToday, serverDate, studyYear } from '../src/webtop/dates.ts';
 import { API_ORIGIN, SITE_ORIGIN } from '../src/webtop/pageScript.ts';
 import { compareRoutes, parseChildren, parseDisciplineCard, parseDisciplineDashboard, parseHomework } from '../src/webtop/parse.ts';
-import { isLoggedIn, runProbe } from '../src/webtop/probe.ts';
+import { isLoggedIn } from '../src/webtop/api.ts';
+import { runProbe } from '../src/webtop/probe.ts';
 
 const SECRET = 'סוד-Secret';
 const event = { eventID: 1, eventType: 'איחור', eventDate: '2026-12-20T00:00:00', subjectName: 'מתמטיקה', teacherName: 'מורה א', hourName: 'שעה 1', remark: null, isJustified: false };

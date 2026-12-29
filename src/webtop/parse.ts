@@ -3,7 +3,7 @@ import { serverDate } from './dates.ts';
 
 type Obj = Record<string, unknown>;
 export type Child = { id: string; firstName: string; lastName: string; classCode: unknown; classNum: unknown; institutionCode: unknown };
-export type HomeworkItem = { date: string; subject: string; teacher: string; topic: string; text: string; fileCount: number };
+export type HomeworkItem = { date: string; subject: string; teacher: string; topic: string; text: string; fileCount: number; fileNames: string[] };
 export type DisciplineEvent = {
   key: string;
   type: string;
@@ -18,7 +18,28 @@ export type DisciplineEvent = {
 };
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
-const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
+const ENTITIES: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+
+/** Teachers' text may contain simple HTML. It is shown as plain text, never rendered. */
+export function plainText(s: string): string {
+  return s
+    .replace(/<br\s*\/?>|<\/(?:p|div|li)>/gi, '\n')
+    .replace(/<\/?(?:p|div|span|b|i|u|strong|em|ul|ol|li|a|font)(?:\s[^<>]*)?>/gi, '')
+    .replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (_, e: string) => ENTITIES[e])
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+const text = (v: unknown): string => (typeof v === 'string' ? plainText(v) : typeof v === 'number' ? String(v) : '');
+
+/** The shape of "files" is not known yet, so names are shown only when a name-like field exists. */
+function fileNames(files: unknown): string[] {
+  if (!Array.isArray(files)) return [];
+  return files.flatMap((f) => {
+    if (!isObj(f)) return [];
+    const key = Object.keys(f).find((k) => /^(file_?name|name|title)$/i.test(k) && typeof f[k] === 'string' && f[k]);
+    return key ? [text(f[key])] : [];
+  });
+}
 
 /** A list that is missing or malformed is a failure, never "nothing to show". */
 function list(v: unknown): Obj[] {
@@ -54,6 +75,7 @@ export function parseHomework(data: unknown): HomeworkItem[] {
           topic: text(l.descClass),
           text: text(l.homeWork),
           fileCount: files,
+          fileNames: fileNames(l.files),
         };
         // A double lesson repeats the same assignment.
         const key = JSON.stringify(item);

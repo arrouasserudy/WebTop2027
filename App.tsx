@@ -1,222 +1,335 @@
-/** Step 1: proves the connection. This screen is temporary and is not the real app. */
 import * as Clipboard from 'expo-clipboard';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ActivityIndicator, Alert, AppState, BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
-import { isSmartSchoolUrl, isSiteUrl, WebtopBridge, WebtopError, type FailureKind, type SeenCall } from './src/webtop/bridge.ts';
-import { israelToday, studyYear } from './src/webtop/dates.ts';
+import { childKey, newIds } from './src/state/saved.ts';
+import { Button, Chip, Problem, T, useTheme } from './src/ui/kit.tsx';
+import { FAILURE_TEXT } from './src/ui/messages.ts';
+import { DisciplineScreen, HomeScreen, HomeworkScreen } from './src/ui/screens.tsx';
+import { api, app, bridge, gate, page } from './src/ui/services.ts';
+import { isSiteUrl, isSmartSchoolUrl, WebtopError, type FailureKind, type SeenCall } from './src/webtop/bridge.ts';
+import { studyYear, sundayOf } from './src/webtop/dates.ts';
 import { SITE_ORIGIN } from './src/webtop/pageScript.ts';
-import type { DisciplineEvent, HomeworkItem } from './src/webtop/parse.ts';
-import { isLoggedIn, runProbe, type ProbeResult } from './src/webtop/probe.ts';
+import { runProbe, type ReportLine } from './src/webtop/probe.ts';
 
-const MESSAGES: Record<FailureKind, string> = {
-  offline: 'No connection to SmartSchool. Check the internet and try again.',
-  expired: 'The login has expired. Log in again.',
-  blocked: 'SmartSchool refused the request (possibly its firewall).',
-  unexpected: 'SmartSchool replied in a form the app did not expect.',
-  timeout: 'SmartSchool did not answer in time. Try again.',
-  page: 'The page did not load. Check the internet and reload.',
-};
-const failureText = (e: unknown) =>
-  e instanceof WebtopError ? MESSAGES[e.kind] + (e.http ? ` (HTTP ${e.http})` : '') : 'Something went wrong in the app.';
+type Tab = 'home' | 'homework' | 'discipline';
+/** 'login' and 'site' show the SmartSchool page itself. In 'app' it works out of sight, underneath. */
+type View_ = 'app' | 'login' | 'site';
+const CLEAR_PAGE_STORAGE = 'try { localStorage.clear(); sessionStorage.clear(); } catch (e) {} true;';
 
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <Main />
+    </SafeAreaProvider>
+  );
+}
+
+function Main() {
+  const t = useTheme();
+  const state = useSyncExternalStore(app.subscribe, app.getState);
+  const [view, setView] = useState<View_>('app');
+  const [tab, setTab] = useState<Tab>('home');
+  const [menu, setMenu] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const today = app.today();
+  const [sunday, setSunday] = useState(() => sundayOf(today));
+
   const web = useRef<WebView<object>>(null);
   const canGoBack = useRef(false);
-  const busyRef = useRef(false);
-  const loadFailed = useRef(false);
-  const [seen, setSeen] = useState<Record<string, SeenCall>>({});
-  const [status, setStatus] = useState('Loading the SmartSchool page...');
-  const [busy, setBusy] = useState(false);
-  const [showResults, setShowResults] = useState(false);
-  const [result, setResult] = useState<ProbeResult | null>(null);
-  const [pageProblem, setPageProblem] = useState<string | null>(null);
+  const [webKey, setWebKey] = useState(0);
+  // Turning on "incognito" for one load is how the WebView deletes all its cookies.
+  const [wiping, setWiping] = useState(false);
+  const [pageProblem, setPageProblem] = useState<FailureKind | null>(null);
+  const [siteNote, setSiteNote] = useState<string | null>(null);
+  const seen = useRef<Record<string, SeenCall>>({});
+  const probe = useRef<ReportLine[]>([]);
+  const [probing, setProbing] = useState(false);
 
-  const bridge = useMemo(
-    () =>
-      new WebtopBridge({
-        nonce: `${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`,
-        inject: (script) => web.current?.injectJavaScript(script),
-        onSeen: (c) => setSeen((all) => ({ ...all, [`${c.screen} ${c.method} ${c.path} ${c.http}`]: c })),
-      }),
-    [],
-  );
+  const { saved, problem, refreshing } = state;
+  const child = saved.selected;
+
+  useEffect(() => {
+    page.inject = (script) => web.current?.injectJavaScript(script);
+    page.remount = () => {
+      setPageProblem(null);
+      setWebKey((k) => k + 1);
+    };
+    page.onSeen = (c) => {
+      seen.current[`${c.screen} ${c.method} ${c.path} ${c.http}`] = c;
+    };
+    void app.refresh();
+  }, []);
+
+  // First use: nothing to show yet, so go straight to the login page.
+  useEffect(() => {
+    if (problem === 'expired' && saved.children.length === 0) setView((v) => (v === 'app' ? 'login' : v));
+  }, [problem, saved.children.length]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Events count as looked at once the discipline tab is left, so the "new" marks stay while reading.
+  const looking = view === 'app' && tab === 'discipline' ? child : null;
+  useEffect(() => {
+    if (!looking) return;
+    return () => app.markSeen(looking);
+  }, [looking]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') {
+        setNow(Date.now());
+        if (view === 'app') app.refreshIfOld();
+      } else if (s === 'background' && looking) {
+        app.markSeen(looking);
+      }
+    });
+    return () => sub.remove();
+  }, [view, looking]);
+
+  // While the login page is open, notice when the login succeeds.
+  useEffect(() => {
+    if (view !== 'login' || wiping) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      const ok = AppState.currentState === 'active' && (await api.isLoggedIn().catch(() => false));
+      if (stopped) return;
+      if (!ok) {
+        timer = setTimeout(check, 4000);
+        return;
+      }
+      setView('app');
+      // Loading a page makes the WebView write its cookies to disk, so the login survives closing the app.
+      gate.reload();
+      void app.refresh();
+    };
+    timer = setTimeout(check, 3000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [view, wiping]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (showResults) setShowResults(false);
-      else if (canGoBack.current) web.current?.goBack();
+      if (menu) setMenu(false);
+      else if (view !== 'app' && canGoBack.current) web.current?.goBack();
+      else if (view !== 'app' && saved.children.length > 0) closeSite();
+      else if (view === 'app' && tab !== 'home') setTab('home');
       else return false;
       return true;
     });
     return () => sub.remove();
-  }, [showResults]);
+  });
 
-  async function exclusive(work: () => Promise<void>) {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
+  const pageFailed = (kind: FailureKind) => {
+    setPageProblem(kind);
+    gate.failed(kind);
+  };
+  const openLogin = () => {
+    gate.reload();
+    setView('login');
+  };
+  const closeSite = () => {
+    setSiteNote(null);
+    setView('app');
+    gate.reload();
+    void app.refresh();
+  };
+  const openTab = (next: Tab) => {
+    setTab(next);
+    if (next === 'homework') setSunday(sundayOf(today));
+  };
+
+  const logout = () => {
+    setMenu(false);
+    Alert.alert('התנתקות', 'ההתחברות וכל הנתונים השמורים יימחקו מהטלפון. בסמארטסקול לא יימחק דבר.', [
+      { text: 'ביטול', style: 'cancel' },
+      {
+        text: 'התנתקות ומחיקה',
+        style: 'destructive',
+        onPress: () => {
+          app.forgetEverything();
+          seen.current = {};
+          probe.current = [];
+          setTab('home');
+          setWiping(true);
+          setView('login');
+          gate.reload();
+        },
+      },
+    ]);
+  };
+
+  const runCheck = async () => {
+    setProbing(true);
+    setSiteNote('בודק...');
     try {
-      await work();
-    } catch (e) {
-      setStatus(failureText(e));
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }
-
-  const checkLogin = () =>
-    exclusive(async () => {
-      setStatus((await isLoggedIn(bridge)) ? '✓ Logged in. Tap "Test".' : 'Not logged in yet. Log in on the page below.');
-    });
-
-  const test = () =>
-    exclusive(async () => {
-      setStatus('Checking the login...');
-      if (!(await isLoggedIn(bridge))) {
-        setStatus('Not logged in yet. Log in below, then tap "Test".');
+      await gate.ready();
+      if (!(await api.isLoggedIn())) {
+        setSiteNote('לא מחוברים. התחברו בדף ונסו שוב.');
         return;
       }
-      setStatus('Fetching homework and discipline events...');
-      const r = await runProbe(bridge, studyYear(israelToday()));
-      setResult(r);
-      setShowResults(true);
-      setStatus(r.children.length ? '✓ Test finished.' : 'Could not read the list of children. Copy the report.');
-    });
-
+      probe.current = (await runProbe(bridge, studyYear(today))).report;
+      const bad = probe.current.filter((r) => r.http !== undefined && r.outcome !== 'ok').length;
+      setSiteNote(bad ? `הבדיקה הסתיימה. ${bad} בקשות לא הצליחו. אפשר להעתיק דוח.` : 'הבדיקה הסתיימה בהצלחה. אפשר להעתיק דוח.');
+    } catch (e) {
+      setSiteNote(FAILURE_TEXT[e instanceof WebtopError ? e.kind : 'unexpected']);
+    } finally {
+      setProbing(false);
+    }
+  };
   const copyReport = async () => {
-    const report = { app: 'step 1', page: pageProblem ?? 'ok', ourCalls: result?.report ?? 'not run', websiteCalls: Object.values(seen) };
+    const report = { ourCalls: probe.current, websiteCalls: Object.values(seen.current) };
     try {
       await Clipboard.setStringAsync(JSON.stringify(report, null, 1));
-      setStatus('✓ Report copied. It has field names and types only.');
+      setSiteNote('הדוח הועתק. יש בו שמות שדות וסוגים בלבד, בלי נתונים.');
     } catch {
-      setStatus('Could not copy the report.');
+      setSiteNote('ההעתקה לא הצליחה.');
     }
   };
 
-  const pageFailed = (what: string) => {
-    loadFailed.current = true;
-    setPageProblem(what);
-    setStatus(`The page did not load: ${what}. Tap "Reload".`);
-  };
+  const screen = child ? { state, app, child, today, now, onLogin: openLogin } : null;
+  const newCount = child ? newIds(saved, child).size : 0;
 
   return (
-    <SafeAreaProvider>
-      <SafeAreaView style={styles.screen}>
-        <StatusBar style="dark" />
-        <Text style={styles.status}>{status}</Text>
-        <View style={styles.bar}>
-          <Button label={busy ? 'Working...' : 'Test'} onPress={test} disabled={busy} />
-          <Button label={showResults ? 'Website' : 'Results'} onPress={() => setShowResults(!showResults)} disabled={!result} />
-          <Button label={`Copy report (${Object.keys(seen).length})`} onPress={copyReport} />
-          <Button
-            label="Reload"
-            onPress={() => {
-              setPageProblem(null);
-              web.current?.reload();
-            }}
-          />
+    <SafeAreaView style={[styles.root, { backgroundColor: t.bg }]}>
+      <StatusBar style="auto" />
+
+      {view !== 'app' && (
+        <View style={styles.siteBar}>
+          <T bold>{view === 'login' ? 'התחברות לסמארטסקול' : 'אתר סמארטסקול'}</T>
+          {view === 'login' && !pageProblem && <T size={13} color={t.soft}>ההתחברות היא בדף של סמארטסקול. האפליקציה לא רואה ולא שומרת את הסיסמה.</T>}
+          {view === 'site' && <T size={13} color={t.soft}>{siteNote ?? 'פתחו את מסכי הלוח והחופשות ואז העתיקו דוח. פתיחת הודעה תסמן אותה כנקראה.'}</T>}
+          {pageProblem && <Problem kind={pageProblem} onRetry={() => gate.reload()} onLogin={() => gate.reload()} />}
+          <View style={styles.wrap}>
+            {view === 'site' && <Button label="בדיקה" onPress={() => void runCheck()} disabled={probing} />}
+            {view === 'site' && <Button kind="quiet" label="העתקת דוח" onPress={() => void copyReport()} />}
+            {(view === 'site' || saved.children.length > 0) && <Button kind="quiet" label="חזרה" onPress={closeSite} />}
+          </View>
         </View>
-        <View style={styles.fill}>
+      )}
+
+      <View style={styles.fill}>
+        <View
+          style={StyleSheet.absoluteFill}
+          pointerEvents={view === 'app' ? 'none' : 'auto'}
+          importantForAccessibility={view === 'app' ? 'no-hide-descendants' : 'auto'}
+        >
           <WebView<object>
+            key={webKey}
             ref={web}
             style={styles.fill}
             source={{ uri: `${SITE_ORIGIN}/account/login` }}
+            incognito={wiping}
             originWhitelist={['https://*']}
             injectedJavaScriptBeforeContentLoaded={bridge.installScript}
             onMessage={(e) => bridge.receive(e.nativeEvent.url, e.nativeEvent.data)}
             onShouldStartLoadWithRequest={(r) => {
-              if (r.isTopFrame === false || isSmartSchoolUrl(r.url)) return true;
-              setStatus('A link outside SmartSchool was not opened.');
+              if (isSmartSchoolUrl(r.url)) return true;
+              setSiteNote('קישור מחוץ לסמארטסקול לא נפתח.');
               return false;
             }}
             onNavigationStateChange={(n) => {
               canGoBack.current = n.canGoBack;
             }}
-            onLoadStart={() => {
-              loadFailed.current = false;
-            }}
             onLoadEnd={(e) => {
-              if (!loadFailed.current && isSiteUrl(e.nativeEvent.url)) void checkLogin();
+              if (wiping) {
+                web.current?.injectJavaScript(CLEAR_PAGE_STORAGE);
+                setTimeout(() => {
+                  setWiping(false);
+                  gate.reload();
+                }, 400);
+              } else if (isSiteUrl(e.nativeEvent.url)) {
+                gate.loaded();
+              }
             }}
-            onHttpError={(e) => pageFailed(`HTTP ${e.nativeEvent.statusCode}`)}
-            onError={() => pageFailed('no connection')}
-            onRenderProcessGone={() => pageFailed('the page crashed')}
+            onHttpError={(e) => {
+              const code = e.nativeEvent.statusCode;
+              if (code === 403) pageFailed('blocked');
+              else if (code >= 500) pageFailed('unexpected');
+            }}
+            onError={() => pageFailed('offline')}
+            onRenderProcessGone={() => pageFailed('page')}
             allowFileAccess={false}
             saveFormDataDisabled
             setSupportMultipleWindows={false}
           />
-          {showResults && result && <Results result={result} />}
         </View>
-      </SafeAreaView>
-    </SafeAreaProvider>
+
+        {view === 'app' && (
+          <View style={[StyleSheet.absoluteFill, styles.rtl, { backgroundColor: t.bg }]}>
+            <View style={styles.header}>
+              <View style={styles.childRow}>
+                {saved.children.length > 1
+                  ? saved.children.map((c) => <Chip key={childKey(c)} label={c.firstName} on={childKey(c) === child} onPress={() => app.select(childKey(c))} />)
+                  : <T bold size={20}>{saved.children[0]?.firstName ?? 'Webtop'}</T>}
+              </View>
+              {refreshing && <ActivityIndicator color={t.accent} accessibilityLabel="מתעדכן" />}
+              <Button kind="quiet" label="⋮" accessibilityLabel="תפריט" onPress={() => setMenu(!menu)} />
+            </View>
+            {menu && (
+              <View style={[styles.menu, { backgroundColor: t.card, borderColor: t.line }]}>
+                <Button kind="quiet" label="אתר סמארטסקול ובדיקת חיבור" onPress={() => { setMenu(false); setView('site'); }} />
+                <Button kind="quiet" label="התנתקות ומחיקת הנתונים" onPress={logout} />
+              </View>
+            )}
+
+            <ScrollView
+              key={`${tab} ${child} ${sunday}`}
+              contentContainerStyle={styles.content}
+              refreshControl={<RefreshControl refreshing={false} onRefresh={() => void app.refresh()} colors={[t.accent]} progressBackgroundColor={t.card} />}
+            >
+              {problem && <Problem kind={problem} note={child ? 'מוצגים נתונים שמורים.' : undefined} onRetry={() => void app.refresh()} onLogin={openLogin} busy={refreshing} />}
+              {!screen ? (
+                <T color={t.soft}>{refreshing ? 'טוען...' : problem ? '' : 'לא נמצאו ילדים בחשבון הזה.'}</T>
+              ) : tab === 'home' ? (
+                <HomeScreen {...screen} openDiscipline={() => openTab('discipline')} />
+              ) : tab === 'homework' ? (
+                <HomeworkScreen {...screen} sunday={sunday} setSunday={setSunday} />
+              ) : (
+                <DisciplineScreen {...screen} />
+              )}
+            </ScrollView>
+
+            <View accessibilityRole="tablist" style={[styles.tabs, { borderColor: t.line, backgroundColor: t.card }]}>
+              <TabButton label="בית" on={tab === 'home'} onPress={() => openTab('home')} />
+              <TabButton label="שיעורי בית" on={tab === 'homework'} onPress={() => openTab('homework')} />
+              <TabButton label={newCount ? `משמעת (${newCount})` : 'משמעת'} on={tab === 'discipline'} onPress={() => openTab('discipline')} />
+            </View>
+          </View>
+        )}
+      </View>
+    </SafeAreaView>
   );
 }
 
-function Button(p: { label: string; onPress: () => void; disabled?: boolean }) {
+function TabButton(p: { label: string; on: boolean; onPress: () => void }) {
+  const t = useTheme();
   return (
-    <Pressable accessibilityRole="button" onPress={p.onPress} disabled={p.disabled} style={[styles.button, p.disabled && styles.off]}>
-      <Text style={styles.buttonText}>{p.label}</Text>
+    <Pressable accessibilityRole="tab" accessibilityState={{ selected: p.on }} onPress={p.onPress} style={[styles.tab, { borderColor: p.on ? t.accent : 'transparent' }]}>
+      <T bold={p.on} color={p.on ? t.accent : t.soft}>{p.label}</T>
     </Pressable>
   );
 }
 
-function Results({ result }: { result: ProbeResult }) {
-  return (
-    <ScrollView style={styles.results} contentContainerStyle={styles.resultsBody}>
-      {result.children.length === 0 && <Text style={styles.bad}>The list of children could not be read.</Text>}
-      {result.children.map((c) => (
-        <View key={c.child.id}>
-          <Text style={styles.h1}>{`${c.child.firstName} ${c.child.lastName}`}</Text>
-          <Section title="Homework, last week and this week" data={c.homework} empty="Loaded: no homework." row={homeworkRow} />
-          <Section title="Discipline events (dashboard route)" data={c.disciplineDashboard} empty="Loaded: no events." row={eventRow} />
-          <Section title="Discipline events (PupilCard route)" data={c.disciplineCard} empty="Loaded: no events." row={eventRow} />
-        </View>
-      ))}
-    </ScrollView>
-  );
-}
-
-const homeworkRow = (h: HomeworkItem) =>
-  [h.date, h.subject, h.teacher, h.text, h.fileCount ? `קבצים: ${h.fileCount}` : ''].filter(Boolean).join(' · ');
-const eventRow = (e: DisciplineEvent) =>
-  [e.date, e.type, e.hour, e.subject, e.teacher, e.remark, e.justified ? 'מוצדק' : ''].filter(Boolean).join(' · ');
-
-function Section<T>(p: { title: string; data: { items: T[] } | { failure: WebtopError }; empty: string; row: (item: T) => string }) {
-  return (
-    <View>
-      <Text style={styles.h2}>{'items' in p.data ? `${p.title}: ${p.data.items.length}` : p.title}</Text>
-      {'failure' in p.data ? (
-        <Text style={styles.bad}>{`Could not load. ${failureText(p.data.failure)}`}</Text>
-      ) : p.data.items.length === 0 ? (
-        <Text>{p.empty}</Text>
-      ) : (
-        p.data.items.map((item, i) => (
-          <Text key={i} style={styles.row}>
-            {p.row(item)}
-          </Text>
-        ))
-      )}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#fff' },
+  root: { flex: 1 },
+  rtl: { direction: 'rtl' },
   fill: { flex: 1 },
-  status: { paddingHorizontal: 12, paddingVertical: 8, fontSize: 15, color: '#111' },
-  bar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 8, paddingBottom: 8 },
-  button: { backgroundColor: '#1d4ed8', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 12 },
-  off: { opacity: 0.4 },
-  buttonText: { color: '#fff', fontWeight: '600' },
-  results: { ...StyleSheet.absoluteFill, backgroundColor: '#fff' },
-  resultsBody: { padding: 14, paddingBottom: 40 },
-  h1: { fontSize: 20, fontWeight: '700', marginTop: 12 },
-  h2: { fontSize: 15, fontWeight: '600', marginTop: 14, marginBottom: 4 },
-  row: { writingDirection: 'rtl', textAlign: 'right', paddingVertical: 6, borderBottomWidth: 1, borderColor: '#e5e7eb' },
-  bad: { color: '#b91c1c' },
+  siteBar: { direction: 'rtl', padding: 12, gap: 8 },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 8 },
+  childRow: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  menu: { marginHorizontal: 16, padding: 10, gap: 8, borderRadius: 14, borderWidth: 1 },
+  content: { padding: 16, paddingTop: 4, gap: 10, paddingBottom: 32 },
+  tabs: { flexDirection: 'row', borderTopWidth: 1 },
+  tab: { flex: 1, minHeight: 56, alignItems: 'center', justifyContent: 'center', borderTopWidth: 3 },
 });

@@ -101,6 +101,15 @@ export class WebtopBridge {
     });
   }
 
+  /** The page is being replaced, so replies to running calls can never arrive. */
+  abandonAll(): void {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new WebtopError('page'));
+    }
+    this.pending.clear();
+  }
+
   /** Handles a WebView message. Ignores anything not from the Webtop site or without our nonce. */
   receive(pageUrl: string, raw: string): void {
     if (!isSiteUrl(pageUrl)) return;

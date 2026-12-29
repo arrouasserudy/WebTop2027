@@ -2,7 +2,11 @@
 
 A personal, read-only Android app (Expo, TypeScript) for SmartSchool Webtop.
 
-**Status: step 1, connection test.** `App.tsx` is a temporary screen that proves the login and the data calls work.
+Shows homework and discipline events per child, in Hebrew, from saved data first and then refreshed.
+
+**Not yet proven against the real site.** Endpoints and field names come from unofficial projects.
+Use the menu's "אתר סמארטסקול ובדיקת חיבור" to test the connection and copy a report without personal data.
+Vacations are not connected: no source is known yet.
 
 ## Run it
 
@@ -25,10 +29,11 @@ npm run typecheck
 - SmartSchool's own login page opens in a WebView. The app never sees the password.
 - Requests run inside that page with its own session cookie (`src/webtop/pageScript.ts`).
 - `src/webtop/bridge.ts` lists every call the app can make. All are read-only.
+- `src/state/` holds saved data, refresh logic and new/done marks. `src/ui/` holds the screens.
 - A recorder notes which API paths the website uses: field names and types only, never values, and nothing from login calls.
 
 ## Privacy rules for this repo
 
 - Never commit real replies, names, ids or tokens. Tests use made-up data.
 - Never log reply contents.
-- Android backup is off (`allowBackup: false`).
+- App data is kept out of Google backup and phone-to-phone transfer (`plugins/withNoBackup.js`).

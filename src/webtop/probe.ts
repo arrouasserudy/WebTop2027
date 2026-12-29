@@ -1,4 +1,5 @@
 import { WebtopError, type ReadOnlyCall, type Reply } from './bridge.ts';
+import type { Caller } from './api.ts';
 import {
   compareRoutes,
   parseChildren,
@@ -10,7 +11,6 @@ import {
   type HomeworkItem,
 } from './parse.ts';
 
-type Caller = { call(name: ReadOnlyCall, body?: object): Promise<Reply> };
 type Section<T> = { items: T[] } | { failure: WebtopError };
 export type ChildResult = {
   child: Child;
@@ -22,16 +22,7 @@ export type ChildResult = {
 export type ReportLine = { call: string; outcome: string; http?: number; shape?: unknown };
 export type ProbeResult = { children: ChildResult[]; report: ReportLine[] };
 
-export async function isLoggedIn(api: Caller): Promise<boolean> {
-  try {
-    return (await api.call('checkToken')).data === true;
-  } catch (e) {
-    // A refused token can also come back as status:false or 401.
-    if (e instanceof WebtopError && (e.kind === 'expired' || (e.kind === 'unexpected' && e.http === 200))) return false;
-    throw e;
-  }
-}
-
+/** Checks every call once. Used by the connection-check screen; its report is safe to share. */
 export async function runProbe(api: Caller, studyYear: number): Promise<ProbeResult> {
   const report: ReportLine[] = [];
 
