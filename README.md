@@ -37,3 +37,15 @@ npm run typecheck
 - Never commit real replies, names, ids or tokens. Tests use made-up data.
 - Never log reply contents.
 - App data is kept out of Google backup and phone-to-phone transfer (`plugins/withNoBackup.js`).
+
+## Build an installable app
+
+Needs Java 17 and the Android SDK (platform 37.0, build-tools 37.0.0, NDK 27.1.12297006, CMake 3.22.1).
+
+```bash
+npx expo prebuild -p android
+cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
+```
+
+Sign every version with the same key, or Android will refuse to update the installed app.
+Pass the key with Gradle's `android.injected.signing.*` properties. Never commit it.
