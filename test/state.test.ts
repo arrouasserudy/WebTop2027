@@ -16,6 +16,7 @@ const [A, B] = kids.map(childKey);
 const hw = (date: string, text = 'עמוד 5'): HomeworkItem => ({ date, subject: 'אנגלית', teacher: 'מורה', topic: '', text, fileCount: 0, fileNames: [] });
 const ev = (date: string, type = 'איחור'): DisciplineEvent => ({ key: `${date}${type}`, type, date, subject: '', teacher: '', hour: '', remark: '', justified: false, justifiedReason: '', justifiedRemark: '' });
 const fail = (k: FailureKind) => async () => { throw new WebtopError(k); };
+const noStudent = async () => { throw new WebtopError('unexpected'); };
 const kind = (k: string) => (e: unknown) => e instanceof WebtopError && e.kind === k;
 
 function setup(over: object = {}, raw: string | null = null) {
@@ -140,14 +141,14 @@ test('damaged saved data is dropped, types are counted', () => {
 });
 
 test('an empty reply is believed only while logged in', async () => {
-  const api = (valid: boolean) => new WebtopApi({ call: async (n) => ({ http: 200, shape: 0, data: n === 'checkToken' ? valid : [] }) });
+  const api = (valid: boolean) => new WebtopApi({ student: noStudent, call: async (n) => ({ http: 200, shape: 0, data: n === 'initDashboard' ? { childrens: [] } : n === 'checkToken' ? valid : [] }) });
   assert.deepEqual(await api(true).homework(kids[0], '2026-12-27', '2026-12-29'), []);
   await assert.rejects(api(false).homework(kids[0], '2026-12-27', '2026-12-29'), kind('expired'));
 });
 
 test('homework is asked for by the right week and school year', async () => {
   const bodies: Record<string, unknown>[] = [];
-  const api = new WebtopApi({ call: async (n, b) => { if (n === 'homeworkByWeek') bodies.push(b as never); return { http: 200, shape: 0, data: n === 'checkToken' ? true : [] }; } });
+  const api = new WebtopApi({ student: noStudent, call: async (n, b) => { if (n === 'homeworkByWeek') bodies.push(b as never); return { http: 200, shape: 0, data: n === 'initDashboard' ? { childrens: [] } : n === 'checkToken' ? true : [] }; } });
   await api.homework(kids[0], '2026-12-20', '2026-12-29');
   await api.homework(kids[0], '2027-01-03', '2026-12-29');
   assert.deepEqual(bodies.map((b) => [b.weekIndex, b.studyYear, b.studentID]), [[-1, 2027, 'id0'], [1, 2027, 'id0']]);
@@ -155,7 +156,7 @@ test('homework is asked for by the right week and school year', async () => {
 
 test('discipline: an empty or failed main route is checked against the other one', async () => {
   const other = { dataTable: { diciplineEvents: [{ eventType: 'איחור', eventDate: '2026-12-20T00:00:00' }] } };
-  const api = (card: unknown, dashboard: unknown) => new WebtopApi({ call: async (n) => ({ http: 200, shape: 0, data: n === 'checkToken' ? true : n === 'disciplineCard' ? card : dashboard }) });
+  const api = (card: unknown, dashboard: unknown) => new WebtopApi({ student: noStudent, call: async (n) => ({ http: 200, shape: 0, data: n === 'initDashboard' ? { childrens: [] } : n === 'checkToken' ? true : n === 'disciplineCard' ? card : dashboard }) });
   assert.equal((await api({ diciplineEvents: [] }, other).discipline(kids[0], '2026-12-29')).length, 1);
   assert.equal((await api(null, other).discipline(kids[0], '2026-12-29')).length, 1);
   assert.deepEqual(await api({ diciplineEvents: [] }, { dataTable: { diciplineEvents: [] } }).discipline(kids[0], '2026-12-29'), []);
@@ -185,4 +186,21 @@ test('after a login, "expired" is gone as soon as the refresh starts', async () 
   assert.equal(s.app.getState().problem, null);
   await running;
   assert.equal(s.app.getState().saved.children.length, 2);
+});
+
+test('a part the website closes is never requested, and does not stop the rest', async () => {
+  const asked: string[] = [];
+  const api = new WebtopApi({ student: async () => ({ id: 's', classCode: 7, classNum: '2', institutionCode: 1 }), call: async (n) => {
+    asked.push(n);
+    return { http: 200, shape: 0, data: n === 'checkToken' ? true : n === 'initDashboard' ? { childrens: null, allowGetHomeWork: false } : { diciplineEvents: [{ eventType: 'איחור', eventDate: '2026-12-20T00:00:00' }] } };
+  } });
+  const { app } = setup({ isLoggedIn: () => api.isLoggedIn(), children: () => api.children(), homework: (c: Child, s: string, t: string) => api.homework(c, s, t), discipline: (c: Child, t: string) => api.discipline(c, t) });
+  await app.refresh();
+  const s = app.getState();
+  const me = s.saved.selected!;
+  assert.equal(s.problem, null);
+  assert.equal(s.sectionProblems[homeworkSection(me, '2026-12-27')], 'denied');
+  assert.equal(s.saved.homework[me], undefined);
+  assert.equal(s.saved.discipline[me].events.length, 1);
+  assert.ok(!asked.includes('homeworkByWeek'));
 });

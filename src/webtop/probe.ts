@@ -2,10 +2,14 @@ import { WebtopError, type ReadOnlyCall, type Reply } from './bridge.ts';
 import type { Caller } from './api.ts';
 import {
   compareRoutes,
+  isStudentAccount,
+  parseAccess,
   parseChildren,
   parseDisciplineCard,
   parseDisciplineDashboard,
   parseHomework,
+  studentAsChild,
+  type Access,
   type Child,
   type DisciplineEvent,
   type HomeworkItem,
@@ -51,12 +55,23 @@ export async function runProbe(api: Caller, studyYear: number): Promise<ProbeRes
     );
 
   let children: Child[];
+  let access: Access = { homework: true, discipline: true };
   try {
-    children = await step('InitDashboard', 'initDashboard', {}, parseChildren);
+    const found = await step('InitDashboard', 'initDashboard', {}, (data) => {
+      access = parseAccess(data);
+      return isStudentAccount(data) ? null : parseChildren(data);
+    });
+    if (found === null) report.push({ call: 'account', outcome: 'student account' });
+    children = found ?? [studentAsChild(await api.student())];
   } catch {
+    report.push({ call: 'account', outcome: 'could not tell whose account this is' });
     return { children: [], report };
   }
 
+  const closed = async (part: string): Promise<never> => {
+    report.push({ call: part, outcome: 'not requested: the website does not offer it to this account' });
+    throw new WebtopError('denied');
+  };
   const results: ChildResult[] = [];
   for (const [i, child] of children.entries()) {
     const n = `child ${i + 1}`;
@@ -68,12 +83,12 @@ export async function runProbe(api: Caller, studyYear: number): Promise<ProbeRes
         parseHomework,
       );
     // One at a time, to be gentle on the server.
-    const homework = await section(week(-1).then(async (last) => [...last, ...(await week(0))]));
+    const homework = await section(access.homework ? week(-1).then(async (last) => [...last, ...(await week(0))]) : closed('homework'));
     const disciplineDashboard = await section(
-      step(`${n}: dashboard/GetPupilDiciplineEvents`, 'disciplineDashboard', { id: child.id, ClassCode: child.classCode }, parseDisciplineDashboard),
+      !access.discipline ? closed('discipline') : step(`${n}: dashboard/GetPupilDiciplineEvents`, 'disciplineDashboard', { id: child.id, ClassCode: child.classCode }, parseDisciplineDashboard),
     );
     const disciplineCard = await section(
-      step(
+      !access.discipline ? closed('discipline') : step(
         `${n}: PupilCard/GetPupilDiciplineEvents`,
         'disciplineCard',
         { studentID: child.id, studyYear, periodID: -1, moduleID: 4 },

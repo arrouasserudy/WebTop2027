@@ -187,3 +187,24 @@ test('a LogOut sent by the working page itself is held back, but not on the logi
     assert.equal(calls, sent);
   }
 });
+
+test('a student account is taken from the website\'s own request, and stays out of the report', async () => {
+  const bodies: string[] = [];
+  const { bridge, page, seen } = setup(async (url, init) => {
+    if (url.includes('PupilCard')) bodies.push(String(init.body));
+    if (url.endsWith('InitDashboard')) return json({ status: true, data: { childrens: null } });
+    return json({ status: true, data: url.includes('Dicipline') ? { diciplineEvents: [], dataTable: { diciplineEvents: [] } } : [] });
+  });
+  const running = runProbe(bridge, 2027);
+  await settle(); // The website's request may come after ours.
+  await page.fetch(`${API_ORIGIN}/server/api/dashboard/ChangesAndMessagesDataForToday`, { method: 'POST', body: JSON.stringify({ institutionCode: 1, selectedValue: '7|2', studentId: SECRET, ClassCode: 7 }) });
+  const { children, report } = await running;
+  await settle();
+  assert.deepEqual([children[0].child.id, children[0].child.classCode, children[0].child.classNum], [SECRET, 7, '2']);
+  assert.ok(bodies[0].includes(SECRET));
+  assert.ok(!JSON.stringify([report, seen, [...bridge.log.values()]]).includes('ecret'));
+});
+
+test('403 from SmartSchool itself is not the firewall', async () => {
+  await assert.rejects(setup(async () => json({ blocked: true, gradeCode: 1 }, 403)).bridge.call('homeworkByWeek'), kind('denied'));
+});

@@ -1,16 +1,20 @@
-import { WebtopError, type ReadOnlyCall, type Reply } from './bridge.ts';
+import { WebtopError, type ReadOnlyCall, type Reply, type Student } from './bridge.ts';
 import { addDays, studyYear, sundayOf, weeksBetween } from './dates.ts';
 import {
+  isStudentAccount,
+  parseAccess,
   parseChildren,
   parseDisciplineCard,
   parseDisciplineDashboard,
   parseHomework,
+  studentAsChild,
+  type Access,
   type Child,
   type DisciplineEvent,
   type HomeworkItem,
 } from './parse.ts';
 
-export type Caller = { call(name: ReadOnlyCall, body?: object): Promise<Reply> };
+export type Caller = { call(name: ReadOnlyCall, body?: object): Promise<Reply>; student(): Promise<Student> };
 
 export async function isLoggedIn(api: Caller): Promise<boolean> {
   try {
@@ -43,6 +47,7 @@ async function guarded<T>(api: Caller, load: () => Promise<T[]>): Promise<T[]> {
 
 export class WebtopApi {
   private readonly caller: Caller;
+  private access: Access | null = null;
   constructor(caller: Caller) {
     this.caller = caller;
   }
@@ -52,10 +57,21 @@ export class WebtopApi {
   }
 
   children(): Promise<Child[]> {
-    return guarded(this.caller, async () => parseChildren((await this.caller.call('initDashboard')).data));
+    return guarded(this.caller, async () => {
+      const { data } = await this.caller.call('initDashboard');
+      this.access = parseAccess(data);
+      return isStudentAccount(data) ? [studentAsChild(await this.caller.student())] : parseChildren(data);
+    });
   }
 
-  homework(child: Child, sunday: string, today: string): Promise<HomeworkItem[]> {
+  /** The website is the authority: what it does not offer this account, the app does not request. */
+  private async require(part: keyof Access): Promise<void> {
+    if (!this.access) await this.children();
+    if (this.access && !this.access[part]) throw new WebtopError('denied');
+  }
+
+  async homework(child: Child, sunday: string, today: string): Promise<HomeworkItem[]> {
+    await this.require('homework');
     return guarded(this.caller, async () => {
       const body = {
         weekIndex: weeksBetween(sundayOf(today), sunday),
@@ -74,7 +90,8 @@ export class WebtopApi {
    * and a wrong one could look like "no events". So an empty or failed reply is checked against
    * the dashboard route before it is believed.
    */
-  discipline(child: Child, today: string): Promise<DisciplineEvent[]> {
+  async discipline(child: Child, today: string): Promise<DisciplineEvent[]> {
+    await this.require('discipline');
     return guarded(this.caller, async () => {
       try {
         const body = { studentID: child.id, studyYear: studyYear(today), periodID: -1, moduleID: 4 };

@@ -12,7 +12,7 @@ export const READ_ONLY_PATHS = {
 } as const;
 export type ReadOnlyCall = keyof typeof READ_ONLY_PATHS;
 
-export type FailureKind = 'offline' | 'expired' | 'blocked' | 'unexpected' | 'timeout' | 'page';
+export type FailureKind = 'offline' | 'expired' | 'blocked' | 'denied' | 'unexpected' | 'timeout' | 'page';
 
 /** Carries no server text, because that could contain personal data. */
 export class WebtopError extends Error {
@@ -38,6 +38,8 @@ export type SeenCall = {
 };
 /** How the last call of each kind went. Safe to share: no values. */
 export type CallLog = { call: ReadOnlyCall; outcome: 'ok' | FailureKind; http?: number; shape?: unknown };
+/** Who a student account belongs to, as the website itself states it in its requests. */
+export type Student = { id: string; classCode: unknown; classNum: unknown; institutionCode: unknown };
 export type Reply = { data: unknown; http: number; shape: unknown };
 
 type ResultMessage = {
@@ -65,7 +67,8 @@ export function interpret(msg: ResultMessage): Reply {
   if (msg.failed === 'unreachable') throw new WebtopError('offline');
   if (msg.failed === 'refused') throw new WebtopError('blocked');
   if (msg.http === 401) throw new WebtopError('expired', msg.http, msg.shape);
-  if (msg.http === 403) throw new WebtopError('blocked', msg.http, msg.shape);
+  // The firewall answers 403 with an HTML page. JSON means SmartSchool itself says no to this account.
+  if (msg.http === 403) throw new WebtopError(msg.json ? 'denied' : 'blocked', msg.http, msg.shape);
   const body = msg.body as { status?: unknown; data?: unknown } | null;
   const good = msg.http >= 200 && msg.http < 300 && msg.json && body !== null && typeof body === 'object';
   if (!good || body.status === false || !('data' in body)) {
@@ -84,6 +87,8 @@ export class WebtopBridge {
   private readonly timeoutMs: number;
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
+  private known: Student | null = null;
+  private studentWaiting: ((s: Student) => void)[] = [];
 
   constructor(o: { nonce: string; inject: (script: string) => void; onSeen: (c: SeenCall) => void; timeoutMs?: number }) {
     this.nonce = o.nonce;
@@ -119,8 +124,22 @@ export class WebtopBridge {
     });
   }
 
+  /** The page sends this shortly after it loads, so wait a little for it. */
+  student(): Promise<Student> {
+    if (this.known) return Promise.resolve(this.known);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new WebtopError('unexpected')), this.timeoutMs);
+      this.studentWaiting.push((s) => {
+        clearTimeout(timer);
+        resolve(s);
+      });
+    });
+  }
+
   /** The page is being replaced, so replies to running calls can never arrive. */
   abandonAll(): void {
+    // The next page may belong to another account.
+    this.known = null;
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       p.reject(new WebtopError('page'));
@@ -131,7 +150,7 @@ export class WebtopBridge {
   /** Handles a WebView message. Ignores anything not from the Webtop site or without our nonce. */
   receive(pageUrl: string, raw: string): void {
     if (!isSiteUrl(pageUrl)) return;
-    let msg: ({ nonce?: string } & (ResultMessage | { kind: 'seen'; entry: SeenCall })) | null;
+    let msg: ({ nonce?: string } & (ResultMessage | { kind: 'seen'; entry: SeenCall } | { kind: 'student'; student: Student })) | null;
     try {
       msg = JSON.parse(raw);
     } catch {
@@ -140,6 +159,12 @@ export class WebtopBridge {
     if (!msg || msg.nonce !== this.nonce) return;
     if (msg.kind === 'seen') {
       this.onSeen(msg.entry);
+      return;
+    }
+    if (msg.kind === 'student') {
+      const student = msg.student;
+      this.known = student;
+      this.studentWaiting.splice(0).forEach((w) => w(student));
       return;
     }
     const waiting = this.pending.get(msg.id);

@@ -35,7 +35,9 @@ export function readSaved(raw: string | null): Saved {
   }
 }
 
-export const childKey = (c: Child): string => JSON.stringify([c.firstName, c.lastName]);
+/** A student account gives no name, so its class stands in. */
+export const childKey = (c: Child): string =>
+  JSON.stringify(c.firstName || c.lastName ? [c.firstName, c.lastName] : ['student', c.institutionCode ?? null, c.classCode ?? null, c.classNum ?? null]);
 export const homeworkKey = (h: HomeworkItem): string => JSON.stringify([h.date, h.subject, h.teacher, h.text]);
 
 /** Identical events (same day, type, subject, teacher and hour) are numbered, so each has its own id. */

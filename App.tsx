@@ -188,7 +188,7 @@ function Main() {
     }
   };
   const copyReport = async () => {
-    const report = { version: '1.0.1', problem, parts: Object.values(state.sectionProblems), lastCalls: [...bridge.log.values()], check: probe.current, websiteCalls: Object.values(seen.current) };
+    const report = { version: '1.0.2', problem, parts: Object.values(state.sectionProblems), lastCalls: [...bridge.log.values()], check: probe.current, websiteCalls: Object.values(seen.current) };
     try {
       await Clipboard.setStringAsync(JSON.stringify(report, null, 1));
       setSiteNote('הדוח הועתק. יש בו שמות שדות וסוגים בלבד, בלי נתונים.');
@@ -271,7 +271,7 @@ function Main() {
               <View style={styles.childRow}>
                 {saved.children.length > 1
                   ? saved.children.map((c) => <Chip key={childKey(c)} label={c.firstName} on={childKey(c) === child} onPress={() => app.select(childKey(c))} />)
-                  : <T bold size={20}>{saved.children[0]?.firstName ?? 'Webtop'}</T>}
+                  : <T bold size={20}>{saved.children[0]?.firstName || 'Webtop'}</T>}
               </View>
               {refreshing && <ActivityIndicator color={t.accent} accessibilityLabel="מתעדכן" />}
               <Button kind="quiet" label="⋮" accessibilityLabel="תפריט" onPress={() => setMenu(!menu)} />

@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { disciplineSection, homeworkSection, type Controller, type State } from '../state/controller.ts';
 import { byDay, countTypes, homeGroups, homeworkKey, newIds, withIds } from '../state/saved.ts';
 import { addDays, dayTitle, shortDate, studyYear, sundayOf, updatedText, weeksBetween } from '../webtop/dates.ts';
+import type { FailureKind } from '../webtop/bridge.ts';
 import type { DisciplineEvent, HomeworkItem } from '../webtop/parse.ts';
 import { Button, Card, Chip, Problem, T, Title, useTheme } from './kit.tsx';
 
@@ -19,9 +20,9 @@ function Updated({ at, now }: { at: number | undefined; now: number }) {
 }
 
 /** Shown when a part has never been loaded: loading, or not loaded yet. Never "nothing here". */
-function NotLoaded({ loading }: { loading: boolean }) {
+function NotLoaded({ loading, problem }: { loading: boolean; problem?: FailureKind }) {
   const t = useTheme();
-  return <T color={t.soft}>{loading ? 'טוען...' : 'עדיין לא נטען'}</T>;
+  return <T color={t.soft}>{problem === 'denied' ? 'לא זמין לחשבון הזה' : loading ? 'טוען...' : 'עדיין לא נטען'}</T>;
 }
 
 function Homework({ item, app, child, done, showDay, today }: { item: HomeworkItem; app: Controller; child: string; done: boolean; showDay?: boolean; today: string }) {
@@ -95,7 +96,7 @@ export function HomeScreen(p: ScreenProps & { openDiscipline: () => void }) {
           {g.items.map((item) => (
             <Homework key={homeworkKey(item)} item={item} app={p.app} child={p.child} done={done.has(homeworkKey(item))} showDay={i === 2} today={p.today} />
           ))}
-          {!g.loaded ? <NotLoaded loading={loading} /> : g.items.length === 0 && <T color={t.soft}>אין שיעורי בית</T>}
+          {!g.loaded ? <NotLoaded loading={loading} problem={hwProblem} /> : g.items.length === 0 && <T color={t.soft}>אין שיעורי בית</T>}
         </Card>
       ))}
 
@@ -103,7 +104,7 @@ export function HomeScreen(p: ScreenProps & { openDiscipline: () => void }) {
       <Updated at={events?.updatedAt} now={p.now} />
       {evProblem && !p.state.problem && <Problem kind={evProblem} onRetry={p.app.refresh} onLogin={p.onLogin} busy={loading} />}
       {!events ? (
-        <Card><NotLoaded loading={loading} /></Card>
+        <Card><NotLoaded loading={loading} problem={evProblem} /></Card>
       ) : events.events.length === 0 ? (
         <Card><T color={t.soft}>אין אירועי משמעת</T></Card>
       ) : (
@@ -157,7 +158,7 @@ export function HomeworkScreen(p: ScreenProps & { sunday: string; setSunday: (s:
         <Problem kind={problem} note={data ? 'מוצגים נתונים שמורים.' : undefined} onRetry={() => void p.app.openWeek(p.child, p.sunday)} onLogin={p.onLogin} busy={loading} />
       )}
       {!data ? (
-        <Card><NotLoaded loading={loading || p.state.refreshing} /></Card>
+        <Card><NotLoaded loading={loading || p.state.refreshing} problem={problem} /></Card>
       ) : data.items.length === 0 ? (
         <Card><T color={t.soft}>אין שיעורי בית בשבוע הזה</T></Card>
       ) : (
@@ -192,7 +193,7 @@ export function DisciplineScreen(p: ScreenProps) {
         <Problem kind={problem} note={data ? 'מוצגים נתונים שמורים.' : undefined} onRetry={p.app.refresh} onLogin={p.onLogin} busy={p.state.refreshing} />
       )}
       {!data ? (
-        <Card><NotLoaded loading={p.state.refreshing} /></Card>
+        <Card><NotLoaded loading={p.state.refreshing} problem={problem} /></Card>
       ) : events.length === 0 ? (
         <Card><T color={t.soft}>אין אירועי משמעת</T></Card>
       ) : (

@@ -79,9 +79,12 @@ export function Problem(p: { kind: FailureKind; note?: string; onRetry: () => vo
   return (
     <View accessibilityLiveRegion="polite" style={[styles.problem, { backgroundColor: t.warn }]}>
       <T color={t.warnText}>{FAILURE_TEXT[p.kind] + (p.note ? `\n${p.note}` : '')}</T>
-      <View style={styles.row}>
-        <Button label={login ? 'התחברות' : p.busy ? 'מנסה שוב...' : 'ניסיון נוסף'} onPress={login ? p.onLogin : p.onRetry} disabled={!login && p.busy} />
-      </View>
+      {/* Trying again cannot open what the account may not see. */}
+      {p.kind !== 'denied' && (
+        <View style={styles.row}>
+          <Button label={login ? 'התחברות' : p.busy ? 'מנסה שוב...' : 'ניסיון נוסף'} onPress={login ? p.onLogin : p.onRetry} disabled={!login && p.busy} />
+        </View>
+      )}
     </View>
   );
 }

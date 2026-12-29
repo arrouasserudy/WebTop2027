@@ -4,7 +4,8 @@
  * It does three jobs:
  *  1. call(): makes a request the way the website does, with the page's own session cookie.
  *  2. records which API paths the website itself calls. Only field names and types are
- *     recorded, and never anything for login calls. Values never leave the page.
+ *     recorded, and never anything for login calls. The one exception is the student id and class
+ *     of a student account, which the app needs for its own calls; they never enter the report.
  *  3. on the working page, holds back a LogOut that the page sends before anyone touched it.
  *     The website does that whenever it shows its login screen, which would end the session.
  *     A logout the user taps still goes through.
@@ -135,6 +136,24 @@ if (!window.__wtCall && window.ReactNativeWebView && location.origin === ${JSON.
   };
 
   // ---- 2. Recorder for the website's calls ----
+  // A student account has no list of children. The website sends its own id and class with its
+  // requests, so they are taken from there.
+  var noteStudent = function (url, body) {
+    try {
+      if (new URL(url, location.href).origin !== API || typeof body !== 'string') return;
+      var b = JSON.parse(body);
+      var id = b.studentId || b.studentID;
+      if (typeof id !== 'string' || !id) return;
+      var pair = typeof b.selectedValue === 'string' ? b.selectedValue.split('|') : [];
+      var student = {
+        id: id,
+        classCode: b.ClassCode !== undefined ? b.ClassCode : b.classCode !== undefined ? b.classCode : pair[0],
+        classNum: pair[1], institutionCode: b.institutionCode
+      };
+      if (student.classCode !== undefined) send({ kind: 'student', student: student });
+    } catch (e) { /* not a request we understand */ }
+  };
+
   var record = function (url, method, headers, reqBody, status, readValue) {
     try {
       var u = new URL(url, location.href);
@@ -170,6 +189,7 @@ if (!window.__wtCall && window.ReactNativeWebView && location.origin === ${JSON.
   X.send = function (body) {
     var xhr = this, info = this.__wt;
     if (info && unaskedLogout(info.url)) return;
+    if (info) noteStudent(info.url, body);
     if (info) xhr.addEventListener('load', function () {
       record(info.url, info.method, info.headers, body, xhr.status, function () {
         if (xhr.responseType === 'json') return xhr.response === null ? undefined : xhr.response;
@@ -190,6 +210,7 @@ if (!window.__wtCall && window.ReactNativeWebView && location.origin === ${JSON.
       var method = (init && init.method) || (input && input.method) || 'GET';
       var names = [];
       new Headers((init && init.headers) || (input && input.headers) || {}).forEach(function (_, n) { names.push(n); });
+      noteStudent(url, init && init.body);
       result.then(function (res) {
         if (new URL(url, location.href).origin !== API) return;
         return res.clone().text().then(function (text) {

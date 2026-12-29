@@ -1,4 +1,4 @@
-import { WebtopError } from './bridge.ts';
+import { WebtopError, type Student } from './bridge.ts';
 import { serverDate } from './dates.ts';
 
 type Obj = Record<string, unknown>;
@@ -51,6 +51,18 @@ function date(v: unknown): string {
   if (!d) throw new WebtopError('unexpected');
   return d;
 }
+
+/** What the website offers this account. Only an explicit "false" closes a part. */
+export type Access = { homework: boolean; discipline: boolean };
+export const parseAccess = (data: unknown): Access => ({
+  homework: !(isObj(data) && data.allowGetHomeWork === false),
+  discipline: !(isObj(data) && data.allowGetPupilDiciplineEvents === false),
+});
+
+/** A student account has the field, but with nothing in it. */
+export const isStudentAccount = (data: unknown): boolean => isObj(data) && data.childrens === null;
+
+export const studentAsChild = (s: Student): Child => ({ ...s, firstName: '', lastName: '' });
 
 export function parseChildren(data: unknown): Child[] {
   return list(isObj(data) ? data.childrens : undefined).map((c) => {
