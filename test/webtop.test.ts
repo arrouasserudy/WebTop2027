@@ -18,7 +18,7 @@ type Handler = (url: string, init: RequestInit) => Promise<Response>;
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 
 /** A stand-in for the page: runs the real injected script against a fake server. */
-function setup(handler: Handler, timeoutMs = 500) {
+function setup(handler: Handler, timeoutMs = 500, keepSession = true) {
   const seen: SeenCall[] = [];
   const messages: string[] = [];
   const scripts: string[] = [];
@@ -37,7 +37,7 @@ function setup(handler: Handler, timeoutMs = 500) {
       },
     },
   };
-  const context = vm.createContext({ window, XMLHttpRequest, URL, Headers, location: { origin: SITE_ORIGIN, pathname: '/dashboard', href: `${SITE_ORIGIN}/dashboard` } });
+  const context = vm.createContext({ window, document: { cookie: "" }, navigator: {}, XMLHttpRequest, URL, Headers, location: { origin: SITE_ORIGIN, pathname: '/dashboard', href: `${SITE_ORIGIN}/dashboard` } });
   bridge = new WebtopBridge({
     nonce: 'n',
     onSeen: (c) => seen.push(c),
@@ -47,7 +47,8 @@ function setup(handler: Handler, timeoutMs = 500) {
       vm.runInContext(s, context);
     },
   });
-  vm.runInContext(bridge.installScript, context);
+  bridge.keepSession = keepSession;
+  vm.runInContext(bridge.installScript(), context);
   return { bridge, seen, messages, scripts, page: window as { fetch: (u: string, i?: RequestInit) => Promise<Response> } };
 }
 const kind = (k: string) => (e: unknown) => e instanceof WebtopError && e.kind === k;
@@ -163,4 +164,26 @@ test('the full test run: one failing part does not hide the rest, and the report
 
 test('interpret needs a data field', () => {
   assert.throws(() => interpret({ kind: 'result', id: 1, http: 200, json: true, body: { status: true }, shape: {} }), kind('unexpected'));
+});
+
+test('the log for the report holds outcomes and shapes, not values', async () => {
+  const { bridge } = setup(async () => json({ status: true, data: [{ name: SECRET }] }));
+  await bridge.call('initDashboard');
+  assert.equal(bridge.log.get('initDashboard')?.outcome, 'ok');
+  assert.ok(!JSON.stringify([...bridge.log.values()]).includes('ecret'));
+});
+
+test('a LogOut sent by the working page itself is held back, but not on the login page', async () => {
+  for (const [keep, sent] of [[true, 0], [false, 1]] as const) {
+    let calls = 0;
+    const { bridge, page } = setup(async () => (calls++, json({ status: true, data: null })));
+    assert.equal(bridge.keepSession, true);
+    if (keep) void page.fetch(`${API_ORIGIN}/server/api/user/LogOut`, { method: 'POST' });
+    else {
+      const other = setup(async () => (calls++, json({ status: true, data: null })), 500, false);
+      void other.page.fetch(`${API_ORIGIN}/server/api/user/LogOut`, { method: 'POST' });
+    }
+    await settle();
+    assert.equal(calls, sent);
+  }
 });

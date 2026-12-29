@@ -36,6 +36,8 @@ export type SeenCall = {
   request?: unknown;
   response?: unknown;
 };
+/** How the last call of each kind went. Safe to share: no values. */
+export type CallLog = { call: ReadOnlyCall; outcome: 'ok' | FailureKind; http?: number; shape?: unknown };
 export type Reply = { data: unknown; http: number; shape: unknown };
 
 type ResultMessage = {
@@ -73,7 +75,9 @@ export function interpret(msg: ResultMessage): Reply {
 }
 
 export class WebtopBridge {
-  readonly installScript: string;
+  /** True on the working page, false while the user logs in. Set before the page loads. */
+  keepSession = true;
+  readonly log = new Map<ReadOnlyCall, CallLog>();
   private readonly nonce: string;
   private readonly inject: (script: string) => void;
   private readonly onSeen: (call: SeenCall) => void;
@@ -86,10 +90,24 @@ export class WebtopBridge {
     this.inject = o.inject;
     this.onSeen = o.onSeen;
     this.timeoutMs = o.timeoutMs ?? 25_000;
-    this.installScript = buildInstallScript(o.nonce);
   }
 
-  call(name: ReadOnlyCall, body: object = {}): Promise<Reply> {
+  installScript(): string {
+    return buildInstallScript(this.nonce, this.keepSession);
+  }
+
+  async call(name: ReadOnlyCall, body: object = {}): Promise<Reply> {
+    try {
+      const reply = await this.send(name, body);
+      this.log.set(name, { call: name, outcome: 'ok', http: reply.http, shape: reply.shape });
+      return reply;
+    } catch (e) {
+      if (e instanceof WebtopError) this.log.set(name, { call: name, outcome: e.kind, http: e.http, shape: e.shape });
+      throw e;
+    }
+  }
+
+  private send(name: ReadOnlyCall, body: object): Promise<Reply> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -97,7 +115,7 @@ export class WebtopBridge {
         reject(new WebtopError('timeout'));
       }, this.timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.inject(buildCallScript(this.nonce, id, READ_ONLY_PATHS[name], body));
+      this.inject(buildCallScript(this.nonce, this.keepSession, id, READ_ONLY_PATHS[name], body));
     });
   }
 

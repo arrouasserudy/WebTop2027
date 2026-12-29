@@ -176,3 +176,13 @@ test('waiting for the page always ends', async () => {
   await third;
   await g.ready();
 });
+
+test('after a login, "expired" is gone as soon as the refresh starts', async () => {
+  const s = setup({ isLoggedIn: async () => false });
+  await s.app.refresh();
+  s.api.isLoggedIn = async () => true;
+  const running = s.app.refresh();
+  assert.equal(s.app.getState().problem, null);
+  await running;
+  assert.equal(s.app.getState().saved.children.length, 2);
+});

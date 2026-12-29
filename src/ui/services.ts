@@ -25,6 +25,12 @@ export const gate = new PageGate(() => {
   page.remount();
 });
 
+/** Loads the working page, or the login page, which ends any current session. */
+export function openPage(which: 'work' | 'login'): void {
+  bridge.keepSession = which === 'work';
+  gate.reload();
+}
+
 export const api = new WebtopApi(bridge);
 
 export const app = new Controller({

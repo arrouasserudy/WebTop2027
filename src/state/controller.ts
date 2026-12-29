@@ -78,7 +78,8 @@ export class Controller {
   };
 
   private async doRefresh(gen: number): Promise<void> {
-    this.set({ refreshing: true });
+    // Cleared before the first wait: a finished login must not still read as expired.
+    this.set({ refreshing: true, problem: this.state.problem === 'expired' ? null : this.state.problem });
     try {
       await this.deps.pageReady();
       if (!(await this.deps.api.isLoggedIn())) throw new WebtopError('expired');

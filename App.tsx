@@ -9,10 +9,10 @@ import { childKey, newIds } from './src/state/saved.ts';
 import { Button, Chip, Problem, T, useTheme } from './src/ui/kit.tsx';
 import { FAILURE_TEXT } from './src/ui/messages.ts';
 import { DisciplineScreen, HomeScreen, HomeworkScreen } from './src/ui/screens.tsx';
-import { api, app, bridge, gate, page } from './src/ui/services.ts';
+import { api, app, bridge, gate, openPage, page } from './src/ui/services.ts';
 import { isSiteUrl, isSmartSchoolUrl, WebtopError, type FailureKind, type SeenCall } from './src/webtop/bridge.ts';
 import { studyYear, sundayOf } from './src/webtop/dates.ts';
-import { SITE_ORIGIN } from './src/webtop/pageScript.ts';
+import { LOGIN_URL, WORK_URL } from './src/webtop/pageScript.ts';
 import { runProbe, type ReportLine } from './src/webtop/probe.ts';
 
 type Tab = 'home' | 'homework' | 'discipline';
@@ -66,8 +66,8 @@ function Main() {
 
   // First use: nothing to show yet, so go straight to the login page.
   useEffect(() => {
-    if (problem === 'expired' && saved.children.length === 0) setView((v) => (v === 'app' ? 'login' : v));
-  }, [problem, saved.children.length]);
+    if (problem === 'expired' && saved.children.length === 0 && view === 'app') openLogin();
+  }, [problem, saved.children.length, view]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -105,10 +105,11 @@ function Main() {
         timer = setTimeout(check, 4000);
         return;
       }
-      setView('app');
       // Loading a page makes the WebView write its cookies to disk, so the login survives closing the app.
-      gate.reload();
+      openPage('work');
+      // Before leaving the login view, because refresh clears "expired", which would reopen it.
       void app.refresh();
+      setView('app');
     };
     timer = setTimeout(check, 3000);
     return () => {
@@ -134,14 +135,14 @@ function Main() {
     gate.failed(kind);
   };
   const openLogin = () => {
-    gate.reload();
+    openPage('login');
     setView('login');
   };
   const closeSite = () => {
     setSiteNote(null);
-    setView('app');
-    gate.reload();
+    openPage('work');
     void app.refresh();
+    setView('app');
   };
   const openTab = (next: Tab) => {
     setTab(next);
@@ -161,8 +162,8 @@ function Main() {
           probe.current = [];
           setTab('home');
           setWiping(true);
-          setView('login');
-          gate.reload();
+          bridge.log.clear();
+          openLogin();
         },
       },
     ]);
@@ -187,7 +188,7 @@ function Main() {
     }
   };
   const copyReport = async () => {
-    const report = { ourCalls: probe.current, websiteCalls: Object.values(seen.current) };
+    const report = { version: '1.0.1', problem, parts: Object.values(state.sectionProblems), lastCalls: [...bridge.log.values()], check: probe.current, websiteCalls: Object.values(seen.current) };
     try {
       await Clipboard.setStringAsync(JSON.stringify(report, null, 1));
       setSiteNote('הדוח הועתק. יש בו שמות שדות וסוגים בלבד, בלי נתונים.');
@@ -227,10 +228,10 @@ function Main() {
             key={webKey}
             ref={web}
             style={styles.fill}
-            source={{ uri: `${SITE_ORIGIN}/account/login` }}
+            source={{ uri: bridge.keepSession ? WORK_URL : LOGIN_URL }}
             incognito={wiping}
             originWhitelist={['https://*']}
-            injectedJavaScriptBeforeContentLoaded={bridge.installScript}
+            injectedJavaScriptBeforeContentLoaded={bridge.installScript()}
             onMessage={(e) => bridge.receive(e.nativeEvent.url, e.nativeEvent.data)}
             onShouldStartLoadWithRequest={(r) => {
               if (isSmartSchoolUrl(r.url)) return true;
