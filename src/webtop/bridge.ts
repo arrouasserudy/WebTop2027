@@ -1,0 +1,128 @@
+import { buildCallScript, buildInstallScript, SITE_ORIGIN } from './pageScript.ts';
+
+/** The only calls this app can make. All of them read; none changes anything in SmartSchool. */
+export const READ_ONLY_PATHS = {
+  checkToken: '/server/api/dashboard/CheckToken',
+  initDashboard: '/server/api/dashboard/InitDashboard',
+  homeworkByWeek: '/server/api/PupilCard/GetPupilLessonsAndHomework',
+  homeworkToday: '/server/api/dashboard/GetHomeWork',
+  disciplineDashboard: '/server/api/dashboard/GetPupilDiciplineEvents',
+  disciplineCard: '/server/api/PupilCard/GetPupilDiciplineEvents',
+  weekSchedule: '/server/api/shotef/ShotefSchedualeData',
+} as const;
+export type ReadOnlyCall = keyof typeof READ_ONLY_PATHS;
+
+export type FailureKind = 'offline' | 'expired' | 'blocked' | 'unexpected' | 'timeout' | 'page';
+
+/** Carries no server text, because that could contain personal data. */
+export class WebtopError extends Error {
+  kind: FailureKind;
+  http?: number;
+  shape?: unknown;
+  constructor(kind: FailureKind, http?: number, shape?: unknown) {
+    super(`Webtop: ${kind}`);
+    this.kind = kind;
+    this.http = http;
+    this.shape = shape;
+  }
+}
+
+export type SeenCall = {
+  screen: string;
+  path: string;
+  method: string;
+  http: number;
+  headers: string[];
+  request?: unknown;
+  response?: unknown;
+};
+export type Reply = { data: unknown; http: number; shape: unknown };
+
+type ResultMessage = {
+  kind: 'result';
+  id: number;
+  failed?: 'refused' | 'unreachable';
+  http: number;
+  json: boolean;
+  body: unknown;
+  shape: unknown;
+};
+type Pending = { resolve: (r: Reply) => void; reject: (e: WebtopError) => void; timer: ReturnType<typeof setTimeout> };
+
+export function isSiteUrl(url: string): boolean {
+  return url === SITE_ORIGIN || url.startsWith(`${SITE_ORIGIN}/`);
+}
+
+export function isSmartSchoolUrl(url: string): boolean {
+  const host = /^https:\/\/([^/?#\\@:]+)(?::443)?(?:[/?#]|$)/i.exec(url)?.[1]?.toLowerCase();
+  return host === 'smartschool.co.il' || !!host?.endsWith('.smartschool.co.il');
+}
+
+/** Turns a raw reply into data or a typed failure. */
+export function interpret(msg: ResultMessage): Reply {
+  if (msg.failed === 'unreachable') throw new WebtopError('offline');
+  if (msg.failed === 'refused') throw new WebtopError('blocked');
+  if (msg.http === 401) throw new WebtopError('expired', msg.http, msg.shape);
+  if (msg.http === 403) throw new WebtopError('blocked', msg.http, msg.shape);
+  const body = msg.body as { status?: unknown; data?: unknown } | null;
+  const good = msg.http >= 200 && msg.http < 300 && msg.json && body !== null && typeof body === 'object';
+  if (!good || body.status === false || !('data' in body)) {
+    throw new WebtopError('unexpected', msg.http, msg.shape);
+  }
+  return { data: body.data, http: msg.http, shape: msg.shape };
+}
+
+export class WebtopBridge {
+  readonly installScript: string;
+  private readonly nonce: string;
+  private readonly inject: (script: string) => void;
+  private readonly onSeen: (call: SeenCall) => void;
+  private readonly timeoutMs: number;
+  private readonly pending = new Map<number, Pending>();
+  private nextId = 1;
+
+  constructor(o: { nonce: string; inject: (script: string) => void; onSeen: (c: SeenCall) => void; timeoutMs?: number }) {
+    this.nonce = o.nonce;
+    this.inject = o.inject;
+    this.onSeen = o.onSeen;
+    this.timeoutMs = o.timeoutMs ?? 25_000;
+    this.installScript = buildInstallScript(o.nonce);
+  }
+
+  call(name: ReadOnlyCall, body: object = {}): Promise<Reply> {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new WebtopError('timeout'));
+      }, this.timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.inject(buildCallScript(this.nonce, id, READ_ONLY_PATHS[name], body));
+    });
+  }
+
+  /** Handles a WebView message. Ignores anything not from the Webtop site or without our nonce. */
+  receive(pageUrl: string, raw: string): void {
+    if (!isSiteUrl(pageUrl)) return;
+    let msg: ({ nonce?: string } & (ResultMessage | { kind: 'seen'; entry: SeenCall })) | null;
+    try {
+      msg = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!msg || msg.nonce !== this.nonce) return;
+    if (msg.kind === 'seen') {
+      this.onSeen(msg.entry);
+      return;
+    }
+    const waiting = this.pending.get(msg.id);
+    if (!waiting) return;
+    this.pending.delete(msg.id);
+    clearTimeout(waiting.timer);
+    try {
+      waiting.resolve(interpret(msg));
+    } catch (e) {
+      waiting.reject(e instanceof WebtopError ? e : new WebtopError('unexpected'));
+    }
+  }
+}
